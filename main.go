@@ -79,6 +79,11 @@ func main() {
 	}
 	flag.Parse()
 
+	if *showVersion {
+		fmt.Println(version)
+		return
+	}
+
 	if *dkimFile != "" {
 		os.Exit(verifyDKIMFile(*dkimFile, dnsResolver{timeout: *timeout}, *jsonOut))
 	}
