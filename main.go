@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ahmed-diaa1/spfcheck/dkim"
 	"github.com/ahmed-diaa1/spfcheck/spf"
 )
 
@@ -59,11 +60,12 @@ func (d dnsResolver) LookupMX(name string) ([]string, error) {
 
 func main() {
 	var (
-		domain  = flag.String("domain", "", "domain whose SPF record to evaluate")
-		from    = flag.String("from", "", "the visible From domain, to check DMARC alignment against the SPF result")
-		ipStr   = flag.String("ip", "", "sender address to check against the record")
-		jsonOut = flag.Bool("json", false, "print the result as JSON")
-		timeout = flag.Duration("timeout", 5*time.Second, "DNS timeout per lookup")
+		domain   = flag.String("domain", "", "domain whose SPF record to evaluate")
+		from     = flag.String("from", "", "the visible From domain, to check DMARC alignment against the SPF result")
+		ipStr    = flag.String("ip", "", "sender address to check against the record")
+		jsonOut  = flag.Bool("json", false, "print the result as JSON")
+		timeout  = flag.Duration("timeout", 5*time.Second, "DNS timeout per lookup")
+		dkimFile = flag.String("dkim", "", "verify the DKIM signature of a message file instead of checking SPF")
 	)
 	flag.Usage = func() {
 		out := flag.CommandLine.Output()
@@ -77,6 +79,9 @@ func main() {
 	}
 	flag.Parse()
 
+	if *dkimFile != "" {
+		os.Exit(verifyDKIMFile(*dkimFile, dnsResolver{timeout: *timeout}, *jsonOut))
+	}
 	if *domain == "" {
 		fmt.Fprintln(os.Stderr, "spfcheck: -domain is required")
 		flag.Usage()
@@ -199,6 +204,47 @@ func checkRecordShape(record string) {
 	case !strings.HasSuffix(last, "all"):
 		fmt.Println("\nThe record does not end in an all mechanism, so unmatched senders get a neutral result instead of a decision.")
 	}
+}
+
+// verifyDKIMFile checks the signature on a message and returns an exit code.
+func verifyDKIMFile(path string, r dnsResolver, jsonOut bool) int {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "spfcheck: %v\n", err)
+		return 1
+	}
+	lookup := func(domain, selector string) (string, error) {
+		txts, err := r.LookupTXT(selector + "._domainkey." + domain)
+		if err != nil {
+			return "", err
+		}
+		// A long key is published as several strings that belong together.
+		return strings.Join(txts, ""), nil
+	}
+	res := dkim.Verify(strings.ReplaceAll(string(raw), "\n", "\r\n"), lookup)
+
+	if jsonOut {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(res); err != nil {
+			fmt.Fprintf(os.Stderr, "spfcheck: %v\n", err)
+			return 1
+		}
+	} else {
+		fmt.Printf("%-10s %s\n", "domain", res.Domain)
+		fmt.Printf("%-10s %s\n", "selector", res.Selector)
+		fmt.Printf("%-10s %s\n", "status", res.Status)
+		if res.BodyHash != "" {
+			fmt.Printf("%-10s %s\n", "body hash", res.BodyHash)
+		}
+		if res.Reason != "" {
+			fmt.Printf("%-10s %s\n", "reason", res.Reason)
+		}
+	}
+	if res.Status != "pass" {
+		return 1
+	}
+	return 0
 }
 
 // jsonOutput is the shape printed by -json. It carries the DMARC half as well,

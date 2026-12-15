@@ -88,11 +88,37 @@ Alignment follows the record: relaxed (`aspf=r`) compares organisational domains
 
 The DMARC record is parsed for `p`, `sp`, `pct`, `adkim`, `aspf` and `rua`, and the report lists the record's own mistakes: no `p=` tag, an invalid policy, or an alignment mode that is not `r` or `s`.
 
+## DKIM verification
+
+With `-dkim message.eml` the tool checks the signature on a message instead of SPF. The output looks like this (the fields, not a captured run: a pass needs the sender's real key in DNS, which is what the verifier looks up):
+
+```
+domain     example.com
+selector   mail
+status     pass
+body hash  ok
+```
+
+What it does, in the order that matters:
+
+1. Parses the last `DKIM-Signature` header in the message.
+2. Canonicalises the body using the `c=` algorithms and the `l=` length, hashes it with SHA-256, and compares it with `bh=`. A mismatch means the body changed after signing, and the report says so instead of going on to the signature.
+3. Builds the signing input from the headers named in `h=`, taken from the bottom of the message upwards as the RFC requires, then the signature header itself with `b=` emptied and no trailing CRLF.
+4. Fetches `p=` from `<selector>._domainkey.<domain>` and verifies the RSA signature.
+
+All four canonicalisation combinations are supported (`simple` and `relaxed` for header and body), because senders use all four in practice and a verifier that only handles relaxed/relaxed rejects a lot of real mail.
+
+Statuses follow the same vocabulary as SPF: `pass`, `fail`, `permerror`, `temperror`, and `none` when there is no signature at all. A revoked key (`p=` empty) is a permanent error, a DNS failure is a temporary one, and a signature that names a header the message does not contain is permanent, because no amount of retrying will add it.
+
 ## Limits
 
 Macros (`%{d}`, `%{ir}` and friends) are not expanded, and the `ptr` and `exists` mechanisms are not evaluated. They are rare, and a wrong guess would be worse than saying nothing, so a record that depends on them gets a result that does not use them.
 
-DKIM is not evaluated at all. With `-from`, the report can tell you that DMARC depends on DKIM to carry the message, but it cannot check the signature, so a message that fails SPF alignment and relies on DKIM is reported as "SPF passed, not aligned", not as a pass or a fail.
+The DKIM verifier has been tested with generated keys and every canonicalisation combination, but not against a captured real message from a real sender. Treat it as tested rather than proven, and check it against mail you have before trusting it in a pipeline.
+
+Only `rsa-sha256` is verified. Ed25519 signatures and the older `rsa-sha1` are rejected with a clear reason rather than silently reported as a failure.
+
+`-from` alignment does not consult DKIM, so a message that fails SPF alignment and passes DKIM is reported as "SPF passed, not aligned" and not as a DMARC pass. Checking both is a two-command job today.
 
 It evaluates the record the domain publishes now. It does not tell you what a receiver saw when the mail was sent, and it does not know about any local overrides the receiver applies.
 
@@ -103,6 +129,8 @@ go test ./...
 ```
 
 The DNS is behind a small interface, so every test runs against a fake resolver with no network: each qualifier and verdict, `ip4` and `ip6` matching, `a` and `mx`, `include` following and matching, an `include` whose target has no record (permanent error), `redirect`, a chain longer than the lookup limit, the record count for a domain that publishes two, and a DNS failure producing a temporary error.
+
+The DKIM side has tests for each canonicalisation function with hand-written expected output, all four header/body combinations through a full sign and verify, a changed body, a changed signed header, a missing header, a key lookup failure, a revoked key and a message with no signature at all. The signing in those tests uses a generated RSA key, so the verifier is exercised end to end without depending on a captured sample.
 
 The command's own JSON assembly has tests too, because the first version of it printed only the SPF half and silently dropped the DMARC answer.
 
