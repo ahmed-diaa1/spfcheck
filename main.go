@@ -1,0 +1,168 @@
+// spfcheck evaluates an SPF record for one sender address, or shows the record
+// a domain publishes and what is wrong with it.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"net"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/ahmed-diaa1/spfcheck/spf"
+)
+
+// dnsResolver is the real thing: the system resolver, with a timeout so a
+// broken name server does not hang the command.
+type dnsResolver struct{ timeout time.Duration }
+
+func (d dnsResolver) ctx() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), d.timeout)
+}
+
+func (d dnsResolver) LookupTXT(name string) ([]string, error) {
+	ctx, cancel := d.ctx()
+	defer cancel()
+	return net.DefaultResolver.LookupTXT(ctx, name)
+}
+
+func (d dnsResolver) LookupIP(name string) ([]net.IP, error) {
+	ctx, cancel := d.ctx()
+	defer cancel()
+	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]net.IP, 0, len(addrs))
+	for _, a := range addrs {
+		out = append(out, a.IP)
+	}
+	return out, nil
+}
+
+func (d dnsResolver) LookupMX(name string) ([]string, error) {
+	ctx, cancel := d.ctx()
+	defer cancel()
+	mxs, err := net.DefaultResolver.LookupMX(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(mxs))
+	for _, m := range mxs {
+		out = append(out, strings.TrimSuffix(m.Host, "."))
+	}
+	return out, nil
+}
+
+func main() {
+	var (
+		domain  = flag.String("domain", "", "domain whose SPF record to evaluate")
+		ipStr   = flag.String("ip", "", "sender address to check against the record")
+		jsonOut = flag.Bool("json", false, "print the result as JSON")
+		timeout = flag.Duration("timeout", 5*time.Second, "DNS timeout per lookup")
+	)
+	flag.Usage = func() {
+		out := flag.CommandLine.Output()
+		fmt.Fprintf(out, "usage: spfcheck -domain example.com [-ip 203.0.113.9]\n\n")
+		fmt.Fprintf(out, "With -ip, evaluates the domain's SPF record for that sender address and\n")
+		fmt.Fprintf(out, "prints the verdict and the mechanism that decided it. Without -ip, prints\n")
+		fmt.Fprintf(out, "the record and the problems that make it invalid.\n\n")
+		flag.PrintDefaults()
+	}
+	flag.Parse()
+
+	if *domain == "" {
+		fmt.Fprintln(os.Stderr, "spfcheck: -domain is required")
+		flag.Usage()
+		os.Exit(2)
+	}
+	domainName := strings.TrimSuffix(strings.TrimSpace(*domain), ".")
+	r := dnsResolver{timeout: *timeout}
+
+	txts, err := r.LookupTXT(domainName)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "spfcheck: TXT lookup for %s failed: %v\n", domainName, err)
+		os.Exit(1)
+	}
+	count := spf.CountSPFRecords(txts)
+
+	if *ipStr == "" {
+		record := ""
+		for _, t := range txts {
+			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(t)), "v=spf1") {
+				record = t
+			}
+		}
+		if record == "" {
+			fmt.Printf("%s publishes no SPF record\n", domainName)
+			os.Exit(1)
+		}
+		fmt.Printf("%s\n\n%s\n", domainName, record)
+		if count > 1 {
+			fmt.Printf("\n%d SPF records are published. More than one is a permanent error: receivers cannot tell which to use.\n", count)
+			os.Exit(1)
+		}
+		checkRecordShape(record)
+		return
+	}
+
+	addr := net.ParseIP(strings.TrimSpace(*ipStr))
+	if addr == nil {
+		fmt.Fprintf(os.Stderr, "spfcheck: %q is not an IP address\n", *ipStr)
+		os.Exit(2)
+	}
+
+	res := spf.Check(addr, domainName, r)
+	if *jsonOut {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(res); err != nil {
+			fmt.Fprintf(os.Stderr, "spfcheck: %v\n", err)
+			os.Exit(1)
+		}
+	} else {
+		fmt.Printf("%-10s %s\n", "domain", res.Domain)
+		fmt.Printf("%-10s %s\n", "address", res.IP)
+		fmt.Printf("%-10s %s\n", "verdict", res.Verdict)
+		if res.Mechanism != "" {
+			fmt.Printf("%-10s %s\n", "matched", res.Mechanism)
+		}
+		fmt.Printf("%-10s %d\n", "lookups", res.Lookups)
+		if res.Reason != "" {
+			fmt.Printf("%-10s %s\n", "reason", res.Reason)
+		}
+		if count > 1 {
+			fmt.Printf("%-10s %d SPF records published, which is a permanent error on its own\n", "warning", count)
+		}
+	}
+
+	if res.Verdict != spf.Pass {
+		os.Exit(1)
+	}
+}
+
+// checkRecordShape reports the mistakes that are visible without any DNS: a
+// record with no terminating mechanism, or one that ends in +all.
+func checkRecordShape(record string) {
+	fields := strings.Fields(record)
+	if len(fields) < 2 {
+		fmt.Println("\nThe record has no mechanisms. A receiver has nothing to evaluate.")
+		return
+	}
+	// A record that is nothing but a redirect is valid: the decision belongs to
+	// the target record, so there is no all mechanism to look for here.
+	if len(fields) == 2 && strings.HasPrefix(strings.ToLower(fields[1]), "redirect=") {
+		fmt.Println("\nThe whole record is a redirect; the decision comes from the target's record.")
+		return
+	}
+	last := fields[len(fields)-1]
+	switch {
+	case strings.HasSuffix(last, "all") && strings.HasPrefix(last, "+"):
+		fmt.Println("\nThe record ends in +all, which authorises every address on the internet.")
+	case !strings.HasSuffix(last, "all"):
+		fmt.Println("\nThe record does not end in an all mechanism, so unmatched senders get a neutral result instead of a decision.")
+	}
+}
