@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 )
@@ -213,5 +214,38 @@ func TestVerifyNoSignature(t *testing.T) {
 	res := Verify("From: a@b.c\r\n\r\nbody\r\n", func(domain, selector string) (string, error) { return "", nil })
 	if res.Status != "none" {
 		t.Fatalf("status = %s", res.Status)
+	}
+}
+
+// TestVerifyExternalVectors checks signatures produced by a different DKIM
+// implementation, which is the only way to know that this one is not simply
+// agreeing with itself. The files and their provenance are described in
+// testdata/dkim/SOURCE.md.
+func TestVerifyExternalVectors(t *testing.T) {
+	keyBytes, err := os.ReadFile("../testdata/dkim/synth-rsa-test1._domainkey.test.example.com.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := string(keyBytes)
+	lookup := func(domain, selector string) (string, error) { return key, nil }
+
+	for _, name := range []string{
+		"synth-rsa-relaxed-relaxed.eml",
+		"synth-rsa-relaxed-simple.eml",
+		"synth-rsa-simple-simple.eml",
+	} {
+		raw, err := os.ReadFile("../testdata/dkim/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		msg := strings.ReplaceAll(string(raw), "\r\n", "\n")
+		msg = strings.ReplaceAll(msg, "\n", "\r\n")
+		res := Verify(msg, lookup)
+		if res.Status != "pass" {
+			t.Errorf("%s: status = %s (%s)", name, res.Status, res.Reason)
+		}
+		if res.BodyHash != "ok" {
+			t.Errorf("%s: body hash = %s", name, res.BodyHash)
+		}
 	}
 }

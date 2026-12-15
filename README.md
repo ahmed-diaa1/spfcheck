@@ -115,7 +115,9 @@ Statuses follow the same vocabulary as SPF: `pass`, `fail`, `permerror`, `temper
 
 Macros (`%{d}`, `%{ir}` and friends) are not expanded, and the `ptr` and `exists` mechanisms are not evaluated. They are rare, and a wrong guess would be worse than saying nothing, so a record that depends on them gets a result that does not use them.
 
-The DKIM verifier has been tested with generated keys and every canonicalisation combination, but not against a captured real message from a real sender. Treat it as tested rather than proven, and check it against mail you have before trusting it in a pipeline.
+The DKIM verifier has been tested two ways: with generated keys covering every canonicalisation combination, and against three signed messages produced by a different DKIM implementation, kept in `testdata/dkim` with their source and licence recorded there. The second set matters more, because it is the only way to know the verifier is not simply agreeing with itself.
+
+It has still not been run against a captured message from a real sender on the open internet, so treat it as tested rather than proven.
 
 Only `rsa-sha256` is verified. Ed25519 signatures and the older `rsa-sha1` are rejected with a clear reason rather than silently reported as a failure.
 
@@ -132,6 +134,8 @@ go test ./...
 The DNS is behind a small interface, so every test runs against a fake resolver with no network: each qualifier and verdict, `ip4` and `ip6` matching, `a` and `mx`, `include` following and matching, an `include` whose target has no record (permanent error), `redirect`, a chain longer than the lookup limit, the record count for a domain that publishes two, and a DNS failure producing a temporary error.
 
 The DKIM side has tests for each canonicalisation function with hand-written expected output, all four header/body combinations through a full sign and verify, a changed body, a changed signed header, a missing header, a key lookup failure, a revoked key and a message with no signature at all. The signing in those tests uses a generated RSA key, so the verifier is exercised end to end without depending on a captured sample.
+
+On top of that, `TestVerifyExternalVectors` runs the verifier against three messages signed by a different implementation (from dfinity/internet-identity, Apache-2.0, with provenance in `testdata/dkim/SOURCE.md`). All three pass, including `simple/simple`, which is the combination most likely to be got wrong.
 
 The command's own JSON assembly has tests too, because the first version of it printed only the SPF half and silently dropped the DMARC answer.
 
