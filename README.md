@@ -46,10 +46,11 @@ spfcheck -domain example.com -ip 203.0.113.9 -json
 |---|---|---|
 | `-domain` | required | domain whose TXT records to read |
 | `-ip` | none | sender address to evaluate; without it the record is only inspected |
+| `-from` | none | the visible From domain, to check DMARC alignment against the SPF result |
 | `-json` | off | print the result as JSON |
 | `-timeout` | 5s | DNS timeout per lookup |
 
-Exit codes: `0` when the verdict is pass (or the record looks structurally sound when no address was given), `1` for anything else, `2` for a bad command line. That makes it usable in a loop over your own domains.
+Exit codes: `0` when the verdict is pass (or the record looks structurally sound when no address was given), `1` for anything else, `2` for a bad command line. With `-from`, `0` also requires the SPF result to align with the From domain, because that is the question a script is really asking.
 
 ## What it evaluates
 
@@ -68,11 +69,30 @@ When no address is given, the record is checked for the mistakes that need no DN
 - a record ending in `+all`, which authorises every address on the internet
 - a record that never ends in an `all` mechanism, so unmatched senders get a neutral result instead of a decision
 
+## DMARC alignment
+
+SPF on its own does not decide whether mail is delivered. Receivers check whether the domain SPF authenticated is *aligned* with the domain the recipient sees, and `-from` does that check:
+
+```
+$ spfcheck -domain sendgrid.net -ip 167.89.0.1 -from gmail.com
+verdict    pass
+matched    ip4:167.89.0.0/17
+dmarc      p=none (adkim=r aspf=r pct=100)
+aligned    no (aspf=r, from=gmail.com, spf domain=sendgrid.net)
+result     SPF passed, but as sendgrid.net, which does not align with gmail.com; DKIM would have to carry it
+```
+
+That is the difference between "SPF passed" and "the mail will be accepted". A bounce domain passing SPF for its own name does nothing for the visible From domain, which is the mistake that makes an otherwise correct setup fail DMARC.
+
+Alignment follows the record: relaxed (`aspf=r`) compares organisational domains, so `mail.example.com` aligns with `example.com`; strict (`aspf=s`) compares the whole name. The organisational domain here is the last two labels, or three when the second level is a two-letter suffix such as `co.uk`. A real public suffix list is a separate problem, and this approximation errs towards stricter alignment rather than looser.
+
+The DMARC record is parsed for `p`, `sp`, `pct`, `adkim`, `aspf` and `rua`, and the report lists the record's own mistakes: no `p=` tag, an invalid policy, or an alignment mode that is not `r` or `s`.
+
 ## Limits
 
 Macros (`%{d}`, `%{ir}` and friends) are not expanded, and the `ptr` and `exists` mechanisms are not evaluated. They are rare, and a wrong guess would be worse than saying nothing, so a record that depends on them gets a result that does not use them.
 
-This checks SPF only. It says nothing about DKIM, and nothing about DMARC alignment, so a `pass` here does not mean the mail will pass DMARC. A message can pass SPF as the bounce domain and still fail DMARC because the visible From domain is different.
+DKIM is not evaluated at all. With `-from`, the report can tell you that DMARC depends on DKIM to carry the message, but it cannot check the signature, so a message that fails SPF alignment and relies on DKIM is reported as "SPF passed, not aligned", not as a pass or a fail.
 
 It evaluates the record the domain publishes now. It does not tell you what a receiver saw when the mail was sent, and it does not know about any local overrides the receiver applies.
 
@@ -84,7 +104,9 @@ go test ./...
 
 The DNS is behind a small interface, so every test runs against a fake resolver with no network: each qualifier and verdict, `ip4` and `ip6` matching, `a` and `mx`, `include` following and matching, an `include` whose target has no record (permanent error), `redirect`, a chain longer than the lookup limit, the record count for a domain that publishes two, and a DNS failure producing a temporary error.
 
-The command itself was also run against live records: `gmail.com` (a pure redirect to `_spf.google.com`), `github.com` (eleven mechanisms and five includes) and `microsoft.com`.
+The DMARC side has its own tests: a full record, the defaults for an absent `pct` and alignment mode, a record with three mistakes in it, an absent record, relaxed alignment across subdomains and across `co.uk`, and strict alignment rejecting a subdomain.
+
+The command itself was also run against live records: `gmail.com` (a pure redirect to `_spf.google.com`), `github.com` (eleven mechanisms and five includes) and `microsoft.com`. The alignment path was run against `gmail.com` and against `sendgrid.net` with `-from gmail.com`, which is the not-aligned case above.
 
 ## Licence
 

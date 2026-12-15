@@ -60,6 +60,7 @@ func (d dnsResolver) LookupMX(name string) ([]string, error) {
 func main() {
 	var (
 		domain  = flag.String("domain", "", "domain whose SPF record to evaluate")
+		from    = flag.String("from", "", "the visible From domain, to check DMARC alignment against the SPF result")
 		ipStr   = flag.String("ip", "", "sender address to check against the record")
 		jsonOut = flag.Bool("json", false, "print the result as JSON")
 		timeout = flag.Duration("timeout", 5*time.Second, "DNS timeout per lookup")
@@ -70,6 +71,8 @@ func main() {
 		fmt.Fprintf(out, "With -ip, evaluates the domain's SPF record for that sender address and\n")
 		fmt.Fprintf(out, "prints the verdict and the mechanism that decided it. Without -ip, prints\n")
 		fmt.Fprintf(out, "the record and the problems that make it invalid.\n\n")
+		fmt.Fprintf(out, "Add -from to also read the DMARC record and report whether the SPF result\n")
+		fmt.Fprintf(out, "aligns with the domain the recipient sees.\n\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -116,6 +119,19 @@ func main() {
 	}
 
 	res := spf.Check(addr, domainName, r)
+
+	var dmarc spf.Policy
+	var haveDMARC, aligned bool
+	fromDomain := strings.TrimSuffix(strings.TrimSpace(*from), ".")
+	if fromDomain != "" {
+		dmarcTXT, err := r.LookupTXT("_dmarc." + fromDomain)
+		if err == nil {
+			dmarc, haveDMARC = spf.ParseDMARC(dmarcTXT)
+		}
+		if haveDMARC {
+			aligned = spf.Aligned(fromDomain, res.Domain, dmarc.SPFAlign)
+		}
+	}
 	if *jsonOut {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
@@ -137,9 +153,27 @@ func main() {
 		if count > 1 {
 			fmt.Printf("%-10s %d SPF records published, which is a permanent error on its own\n", "warning", count)
 		}
+		if fromDomain != "" {
+			if !haveDMARC {
+				fmt.Printf("%-10s no DMARC record at _dmarc.%s, so SPF alone decides nothing about policy\n", "dmarc", fromDomain)
+			} else {
+				fmt.Printf("%-10s p=%s (adkim=%s aspf=%s pct=%d)\n", "dmarc", dmarc.Policy, dmarc.DKIMAlign, dmarc.SPFAlign, dmarc.Percent)
+				fmt.Printf("%-10s %s (aspf=%s, from=%s, spf domain=%s)\n", "aligned", yesNo(aligned), dmarc.SPFAlign, fromDomain, res.Domain)
+				if res.Verdict == spf.Pass && aligned {
+					fmt.Printf("%-10s passes DMARC through SPF\n", "result")
+				} else if res.Verdict == spf.Pass {
+					fmt.Printf("%-10s SPF passed, but as %s, which does not align with %s; DKIM would have to carry it\n", "result", res.Domain, fromDomain)
+				} else {
+					fmt.Printf("%-10s SPF did not pass, so DMARC depends on DKIM\n", "result")
+				}
+			}
+		}
 	}
 
 	if res.Verdict != spf.Pass {
+		os.Exit(1)
+	}
+	if fromDomain != "" && (!haveDMARC || !aligned) {
 		os.Exit(1)
 	}
 }
@@ -165,4 +199,11 @@ func checkRecordShape(record string) {
 	case !strings.HasSuffix(last, "all"):
 		fmt.Println("\nThe record does not end in an all mechanism, so unmatched senders get a neutral result instead of a decision.")
 	}
+}
+
+func yesNo(v bool) string {
+	if v {
+		return "yes"
+	}
+	return "no"
 }
