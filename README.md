@@ -47,7 +47,7 @@ spfcheck -domain example.com -ip 203.0.113.9 -json
 | `-domain` | required | domain whose TXT records to read |
 | `-ip` | none | sender address to evaluate; without it the record is only inspected |
 | `-from` | none | the visible From domain, to check DMARC alignment against the SPF result |
-| `-json` | off | print the result as JSON |
+| `-json` | off | print the result as JSON, including the DMARC policy and the alignment answer when `-from` is given |
 | `-timeout` | 5s | DNS timeout per lookup |
 
 Exit codes: `0` when the verdict is pass (or the record looks structurally sound when no address was given), `1` for anything else, `2` for a bad command line. With `-from`, `0` also requires the SPF result to align with the From domain, because that is the question a script is really asking.

@@ -133,9 +133,33 @@ func main() {
 		}
 	}
 	if *jsonOut {
+		// The JSON has to carry the DMARC half too, otherwise a caller that asks
+		// for -from and -json silently loses the alignment answer.
+		out := struct {
+			spf.Result
+			FromDomain string      `json:"from_domain,omitempty"`
+			DMARC      *spf.Policy `json:"dmarc,omitempty"`
+			Aligned    *bool       `json:"aligned,omitempty"`
+			Outcome    string      `json:"outcome,omitempty"`
+		}{Result: res, FromDomain: fromDomain}
+		if fromDomain != "" {
+			if haveDMARC {
+				out.DMARC = &dmarc
+				out.Aligned = &aligned
+				if res.Verdict == spf.Pass && aligned {
+					out.Outcome = "passes DMARC through SPF"
+				} else if res.Verdict == spf.Pass {
+					out.Outcome = "SPF passed but does not align; DKIM would have to carry it"
+				} else {
+					out.Outcome = "SPF did not pass; DMARC depends on DKIM"
+				}
+			} else {
+				out.Outcome = "no DMARC record at _dmarc." + fromDomain
+			}
+		}
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
-		if err := enc.Encode(res); err != nil {
+		if err := enc.Encode(out); err != nil {
 			fmt.Fprintf(os.Stderr, "spfcheck: %v\n", err)
 			os.Exit(1)
 		}
