@@ -133,33 +133,9 @@ func main() {
 		}
 	}
 	if *jsonOut {
-		// The JSON has to carry the DMARC half too, otherwise a caller that asks
-		// for -from and -json silently loses the alignment answer.
-		out := struct {
-			spf.Result
-			FromDomain string      `json:"from_domain,omitempty"`
-			DMARC      *spf.Policy `json:"dmarc,omitempty"`
-			Aligned    *bool       `json:"aligned,omitempty"`
-			Outcome    string      `json:"outcome,omitempty"`
-		}{Result: res, FromDomain: fromDomain}
-		if fromDomain != "" {
-			if haveDMARC {
-				out.DMARC = &dmarc
-				out.Aligned = &aligned
-				if res.Verdict == spf.Pass && aligned {
-					out.Outcome = "passes DMARC through SPF"
-				} else if res.Verdict == spf.Pass {
-					out.Outcome = "SPF passed but does not align; DKIM would have to carry it"
-				} else {
-					out.Outcome = "SPF did not pass; DMARC depends on DKIM"
-				}
-			} else {
-				out.Outcome = "no DMARC record at _dmarc." + fromDomain
-			}
-		}
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
-		if err := enc.Encode(out); err != nil {
+		if err := enc.Encode(buildOutput(res, fromDomain, dmarc, haveDMARC, aligned)); err != nil {
 			fmt.Fprintf(os.Stderr, "spfcheck: %v\n", err)
 			os.Exit(1)
 		}
@@ -223,6 +199,41 @@ func checkRecordShape(record string) {
 	case !strings.HasSuffix(last, "all"):
 		fmt.Println("\nThe record does not end in an all mechanism, so unmatched senders get a neutral result instead of a decision.")
 	}
+}
+
+// jsonOutput is the shape printed by -json. It carries the DMARC half as well,
+// because a caller that asked for -from and -json needs the alignment answer and
+// used to lose it.
+type jsonOutput struct {
+	spf.Result
+	FromDomain string      `json:"from_domain,omitempty"`
+	DMARC      *spf.Policy `json:"dmarc,omitempty"`
+	Aligned    *bool       `json:"aligned,omitempty"`
+	Outcome    string      `json:"outcome,omitempty"`
+}
+
+func buildOutput(res spf.Result, fromDomain string, dmarc spf.Policy, haveDMARC, aligned bool) jsonOutput {
+	out := jsonOutput{Result: res, FromDomain: fromDomain}
+	if fromDomain == "" {
+		return out
+	}
+	if !haveDMARC {
+		out.Outcome = "no DMARC record at _dmarc." + fromDomain
+		return out
+	}
+	policy := dmarc
+	align := aligned
+	out.DMARC = &policy
+	out.Aligned = &align
+	switch {
+	case res.Verdict == spf.Pass && aligned:
+		out.Outcome = "passes DMARC through SPF"
+	case res.Verdict == spf.Pass:
+		out.Outcome = "SPF passed but does not align; DKIM would have to carry it"
+	default:
+		out.Outcome = "SPF did not pass; DMARC depends on DKIM"
+	}
+	return out
 }
 
 func yesNo(v bool) string {

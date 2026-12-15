@@ -104,6 +104,8 @@ go test ./...
 
 The DNS is behind a small interface, so every test runs against a fake resolver with no network: each qualifier and verdict, `ip4` and `ip6` matching, `a` and `mx`, `include` following and matching, an `include` whose target has no record (permanent error), `redirect`, a chain longer than the lookup limit, the record count for a domain that publishes two, and a DNS failure producing a temporary error.
 
+The command's own JSON assembly has tests too, because the first version of it printed only the SPF half and silently dropped the DMARC answer.
+
 The DMARC side has its own tests: a full record, the defaults for an absent `pct` and alignment mode, a record with three mistakes in it, an absent record, relaxed alignment across subdomains and across `co.uk`, and strict alignment rejecting a subdomain.
 
 The command itself was also run against live records: `gmail.com` (a pure redirect to `_spf.google.com`), `github.com` (eleven mechanisms and five includes) and `microsoft.com`. The alignment path was run against `gmail.com` and against `sendgrid.net` with `-from gmail.com`, which is the not-aligned case above.
